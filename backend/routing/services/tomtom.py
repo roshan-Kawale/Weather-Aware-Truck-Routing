@@ -45,7 +45,33 @@ def fetch_truck_routes(origin, destination, departure_time, load_weight_lbs):
         params["vehicleWeight"] = weight_kg
 
     response = requests.get(url, params=params, timeout=20)
-    response.raise_for_status()
+    if not response.ok:
+        error_code = ""
+        error_message = ""
+        try:
+            detail = response.json().get("detailedError", {})
+            error_code = str(detail.get("code", ""))
+            error_message = str(detail.get("message", ""))
+        except ValueError:
+            pass
+
+        if response.status_code in (401, 403):
+            raise RuntimeError(
+                "Routing service authentication failed. Check TOMTOM_API_KEY."
+            )
+        if response.status_code == 429:
+            raise RuntimeError(
+                "Routing service rate limit reached. Please try again shortly."
+            )
+        if error_code in ("NO_ROUTE_FOUND", "MAP_MATCHING_FAILURE") or response.status_code == 400:
+            raise ValueError(
+                "No drivable truck route was found between these locations. "
+                "Please make sure both places are connected by road."
+            )
+        raise RuntimeError(
+            error_message or f"TomTom routing failed with status {response.status_code}."
+        )
+
     payload = response.json()
 
     raw_routes = payload.get("routes", [])

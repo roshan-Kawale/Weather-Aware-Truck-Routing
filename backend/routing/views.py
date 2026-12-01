@@ -7,7 +7,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from .services.checkpoints import haversine_miles, sample_route_checkpoints
-from .services.geocoding import search_us_addresses
+from .services.geocoding import search_addresses
 from .services.risk import evaluate_checkpoint_risk, summarize_and_recommend_routes
 from .services.tomtom import fetch_truck_routes
 from .services.weather import (
@@ -43,17 +43,17 @@ def health_check(request):
 
 @api_view(["GET"])
 def geocode_addresses(request):
-    """Proxy US address autocomplete queries to Nominatim."""
+    """Proxy worldwide address autocomplete queries to Nominatim."""
     query = request.query_params.get("q", "").strip()
     if len(query) < 3:
         return Response({"results": []})
 
     try:
-        results = search_us_addresses(query)
+        results = search_addresses(query)
         return Response({"results": results})
-    except requests.RequestException as exc:
+    except requests.RequestException:
         return Response(
-            {"error": f"Address lookup service failed: {exc}"},
+            {"error": "Address lookup service is temporarily unavailable. Please try again."},
             status=status.HTTP_502_BAD_GATEWAY,
         )
 
@@ -151,9 +151,11 @@ def analyze_routes(request):
         )
     except ValueError as exc:
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-    except requests.RequestException as exc:
+    except RuntimeError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+    except requests.RequestException:
         return Response(
-            {"error": f"Routing service error: {exc}"},
+            {"error": "Unable to reach the routing service right now. Please try again."},
             status=status.HTTP_502_BAD_GATEWAY,
         )
 
@@ -176,16 +178,17 @@ def analyze_routes(request):
         # Remove raw internal points list before returning JSON response.
         route.pop("points", None)
 
-    grid_points = build_corridor_grid(routes)
-    all_weather_coords = checkpoint_coords + grid_points
+    grid_info = build_corridor_grid(routes)
+    grid_coords = [(cell["lat"], cell["lon"]) for cell in grid_info["cells"]]
+    all_weather_coords = checkpoint_coords + grid_coords
 
     try:
         weather_by_coord = fetch_hourly_weather(
             all_weather_coords, departure_dt, max_eta
         )
-    except requests.RequestException as exc:
+    except requests.RequestException:
         return Response(
-            {"error": f"Weather service error: {exc}"},
+            {"error": "Weather forecast service is temporarily unavailable. Please try again."},
             status=status.HTTP_502_BAD_GATEWAY,
         )
 
@@ -202,7 +205,7 @@ def analyze_routes(request):
             cp["segment_miles"] = round(cp["segment_miles"], 2)
 
     recommendation_result = summarize_and_recommend_routes(routes)
-    heatmap_corridor = build_heatmap_corridor(grid_points, weather_by_coord, departure_dt)
+    heatmap_corridor = build_heatmap_corridor(grid_info, weather_by_coord, departure_dt)
 
     return Response(
         {

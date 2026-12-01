@@ -11,7 +11,7 @@ export async function wakeUpBackend() {
   }
 }
 
-/** Fetch matching US address suggestions from the backend Nominatim proxy. */
+/** Fetch matching address suggestions from the backend Nominatim proxy. */
 export async function searchAddressSuggestions(query, signal) {
   const params = new URLSearchParams({ q: query });
   const response = await fetch(`${API_BASE_URL}/api/geocode/?${params}`, {

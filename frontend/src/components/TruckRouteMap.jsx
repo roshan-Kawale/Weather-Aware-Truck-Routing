@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import { Flame, Pause, Play } from "lucide-react";
+import { Flame } from "lucide-react";
 import { RISK_COLORS, RISK_LEGEND_ITEMS } from "../constants/riskStyles";
 
-const CARTO_POSITRON_STYLE =
-  "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json";
+const OPENFREEMAP_LIBERTY_STYLE =
+  "https://tiles.openfreemap.org/styles/liberty";
 
 const EMPTY_FEATURE_COLLECTION = {
   type: "FeatureCollection",
   features: [],
 };
+
+const SCRUBBER_TICKS = [0, 6, 12, 24, 36, 48];
 
 function buildRoutesGeoJson(routes, activeRouteId) {
   if (!routes || routes.length === 0) {
@@ -62,36 +64,58 @@ function buildCheckpointsGeoJson(route) {
   };
 }
 
-function buildHeatmapGeoJson(heatmapCorridor, hourOffset) {
-  if (!heatmapCorridor || !heatmapCorridor.points) {
+function buildHeatmapGeoJson(heatmapCorridor, activeRouteId, hourOffset) {
+  if (!heatmapCorridor || !heatmapCorridor.points || !activeRouteId) {
     return EMPTY_FEATURE_COLLECTION;
   }
 
+  const halfLat = (heatmapCorridor.cell_lat_deg || 0.5) / 2;
+  const halfLon = (heatmapCorridor.cell_lon_deg || 0.5) / 2;
+
+  const selectedCells = heatmapCorridor.points.filter(
+    (pt) => !pt.route_ids || pt.route_ids.includes(activeRouteId)
+  );
+
   return {
     type: "FeatureCollection",
-    features: heatmapCorridor.points.map((pt) => ({
-      type: "Feature",
-      properties: {
-        intensity: pt.intensities[hourOffset] ?? 0,
-      },
-      geometry: {
-        type: "Point",
-        coordinates: [pt.lon, pt.lat],
-      },
-    })),
+    features: selectedCells.map((pt) => {
+      const minLon = pt.lon - halfLon;
+      const maxLon = pt.lon + halfLon;
+      const minLat = pt.lat - halfLat;
+      const maxLat = pt.lat + halfLat;
+
+      return {
+        type: "Feature",
+        properties: {
+          intensity: pt.intensities[hourOffset] ?? 0,
+        },
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [minLon, minLat],
+              [maxLon, minLat],
+              [maxLon, maxLat],
+              [minLon, maxLat],
+              [minLon, minLat],
+            ],
+          ],
+        },
+      };
+    }),
   };
 }
 
 function createCheckpointPopupNode(props) {
   const container = document.createElement("div");
-  container.className = "space-y-1.5 text-xs text-slate-800 min-w-[200px]";
+  container.className = "space-y-1.5 text-xs text-slate-800 min-w-[205px]";
 
   const header = document.createElement("div");
   header.className = "flex items-center justify-between gap-2";
 
   const title = document.createElement("span");
-  title.className = "font-bold text-slate-900";
-  title.textContent = `Mile ${props.mile}`;
+  title.className = "tabular-nums font-bold text-slate-900";
+  title.textContent = `Mile ${Math.round(Number(props.mile))}`;
 
   const badge = document.createElement("span");
   badge.className = "rounded-full px-2 py-0.5 text-[11px] font-semibold text-white";
@@ -103,7 +127,7 @@ function createCheckpointPopupNode(props) {
   container.appendChild(header);
 
   const etaRow = document.createElement("p");
-  etaRow.className = "text-slate-600";
+  etaRow.className = "tabular-nums text-slate-600";
   etaRow.textContent = `ETA: ${new Date(props.eta).toLocaleString([], {
     month: "short",
     day: "numeric",
@@ -113,7 +137,7 @@ function createCheckpointPopupNode(props) {
   container.appendChild(etaRow);
 
   const metrics = document.createElement("p");
-  metrics.className = "font-medium text-slate-700";
+  metrics.className = "tabular-nums font-medium text-slate-700";
   metrics.textContent = `Wind ${props.wind_mph} mph · Rain ${props.rain_in} in/hr · Snow ${props.snow_in} in/hr`;
   container.appendChild(metrics);
 
@@ -127,14 +151,72 @@ function createCheckpointPopupNode(props) {
   return container;
 }
 
-export default function TruckRouteMap({ analysis, activeRouteId }) {
+function createEndpointMarkerElement(kind) {
+  const isOrigin = kind === "origin";
+  const el = document.createElement("div");
+  el.style.width = "32px";
+  el.style.height = "32px";
+  el.style.borderRadius = "9999px";
+  el.style.display = "flex";
+  el.style.alignItems = "center";
+  el.style.justifyContent = "center";
+  el.style.backgroundColor = isOrigin ? "#2563EB" : "#DC2626";
+  el.style.border = "2.5px solid #ffffff";
+  el.style.boxShadow = "0 4px 12px rgba(15, 23, 42, 0.28)";
+  el.style.cursor = "pointer";
+
+  // Static Lucide-matching SVG icon for Origin (Truck) or Destination (Flag).
+  el.innerHTML = isOrigin
+    ? '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>'
+    : '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg>';
+
+  return el;
+}
+
+function createEndpointPopupNode(kind, location, subtitle) {
+  const isOrigin = kind === "origin";
+  const box = document.createElement("div");
+  box.className = "space-y-1 text-xs text-slate-800 max-w-[240px]";
+
+  const badge = document.createElement("span");
+  badge.className = `inline-block rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white ${
+    isOrigin ? "bg-[#2563EB]" : "bg-[#DC2626]"
+  }`;
+  badge.textContent = isOrigin ? "Origin" : "Destination";
+  box.appendChild(badge);
+
+  const labelEl = document.createElement("p");
+  labelEl.className = "font-semibold text-slate-900 leading-snug";
+  labelEl.textContent = location.label;
+  box.appendChild(labelEl);
+
+  if (subtitle) {
+    const subEl = document.createElement("p");
+    subEl.className = "tabular-nums text-[11px] text-slate-500";
+    subEl.textContent = subtitle;
+    box.appendChild(subEl);
+  }
+
+  return box;
+}
+
+export default function TruckRouteMap({
+  analysis,
+  activeRouteId,
+  selectedOrigin,
+  selectedDestination,
+}) {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
   const popupRef = useRef(null);
+  const originMarkerRef = useRef(null);
+  const destMarkerRef = useRef(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [forecastHour, setForecastHour] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
   const [showHeatmap, setShowHeatmap] = useState(true);
+  const [visibleRisks, setVisibleRisks] = useState(() =>
+    RISK_LEGEND_ITEMS.map((item) => item.label)
+  );
 
   const activeRoute = useMemo(() => {
     if (!analysis?.routes) return null;
@@ -146,25 +228,16 @@ export default function TruckRouteMap({ analysis, activeRouteId }) {
   // Reset slider to departure hour (0h) when a new route analysis loads.
   useEffect(() => {
     setForecastHour(0);
-    setIsPlaying(false);
   }, [analysis]);
 
-  // Advance forecast slider smoothly when Play is active.
-  useEffect(() => {
-    if (!isPlaying || !analysis?.heatmap_corridor) return;
-    const timer = setInterval(() => {
-      setForecastHour((prev) => (prev >= 48 ? 0 : prev + 1));
-    }, 450);
-    return () => clearInterval(timer);
-  }, [isPlaying, analysis]);
-
-  // Initialize MapLibre once on mount and configure WebGL heatmap, routes, and checkpoints.
+  // Initialize MapLibre once on mount and configure grid tiles, routes, and hover checkpoints.
   useEffect(() => {
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
-      style: CARTO_POSITRON_STYLE,
-      center: [-98.5795, 39.8283],
+      style: OPENFREEMAP_LIBERTY_STYLE,
+      center: [-96.5, 38.5],
       zoom: 4,
+      minZoom: 4,
     });
 
     map.addControl(new maplibregl.NavigationControl(), "top-left");
@@ -186,31 +259,49 @@ export default function TruckRouteMap({ analysis, activeRouteId }) {
         data: EMPTY_FEATURE_COLLECTION,
       });
 
-      // Layer 1 (Bottom): Smooth blurred WebGL weather intensity heatmap.
+      // Layer 1 (Bottom): Colored corridor grid tiles for the selected route (Green -> Red).
       map.addLayer({
-        id: "corridor-heatmap-layer",
-        type: "heatmap",
+        id: "corridor-grid-fill",
+        type: "fill",
         source: "heatmap-source",
         paint: {
-          "heatmap-weight": ["interpolate", ["linear"], ["get", "intensity"], 0, 0, 1, 1],
-          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 3, 0.9, 8, 1.6],
-          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 3, 28, 6, 48, 9, 75],
-          "heatmap-opacity": 0.72,
-          "heatmap-color": [
+          "fill-color": [
             "interpolate",
             ["linear"],
-            ["heatmap-density"],
-            0,
-            "rgba(34, 197, 94, 0)",
-            0.15,
-            "rgba(34, 197, 94, 0.45)",
-            0.4,
-            "rgba(234, 179, 8, 0.65)",
+            ["get", "intensity"],
+            0.0,
+            "#16a34a",
+            0.25,
+            "#84cc16",
+            0.45,
+            "#facc15",
             0.7,
-            "rgba(249, 115, 22, 0.8)",
-            1,
-            "rgba(220, 38, 38, 0.9)",
+            "#f97316",
+            0.9,
+            "#dc2626",
           ],
+          "fill-opacity": [
+            "interpolate",
+            ["linear"],
+            ["get", "intensity"],
+            0.0,
+            0.34,
+            0.45,
+            0.48,
+            0.9,
+            0.68,
+          ],
+        },
+      });
+
+      map.addLayer({
+        id: "corridor-grid-outline",
+        type: "line",
+        source: "heatmap-source",
+        paint: {
+          "line-color": "#0f172a",
+          "line-opacity": 0.18,
+          "line-width": 1,
         },
       });
 
@@ -290,24 +381,36 @@ export default function TruckRouteMap({ analysis, activeRouteId }) {
         },
       });
 
-      map.on("mouseenter", "checkpoints-circle-layer", () => {
-        map.getCanvas().style.cursor = "pointer";
+      // Show checkpoint card strictly on hover rather than click.
+      const hoverPopup = new maplibregl.Popup({
+        offset: 12,
+        closeButton: false,
+        closeOnClick: false,
       });
-      map.on("mouseleave", "checkpoints-circle-layer", () => {
-        map.getCanvas().style.cursor = "";
-      });
+      popupRef.current = hoverPopup;
 
-      map.on("click", "checkpoints-circle-layer", (event) => {
+      map.on("mouseenter", "checkpoints-circle-layer", (event) => {
+        map.getCanvas().style.cursor = "pointer";
         const feature = event.features?.[0];
         if (!feature) return;
-
-        if (popupRef.current) {
-          popupRef.current.remove();
-        }
-        popupRef.current = new maplibregl.Popup({ offset: 12 })
+        hoverPopup
           .setLngLat(feature.geometry.coordinates)
           .setDOMContent(createCheckpointPopupNode(feature.properties))
           .addTo(map);
+      });
+
+      map.on("mousemove", "checkpoints-circle-layer", (event) => {
+        const feature = event.features?.[0];
+        if (!feature) return;
+        hoverPopup
+          .setLngLat(feature.geometry.coordinates)
+          .setDOMContent(createCheckpointPopupNode(feature.properties))
+          .addTo(map);
+      });
+
+      map.on("mouseleave", "checkpoints-circle-layer", () => {
+        map.getCanvas().style.cursor = "";
+        hoverPopup.remove();
       });
 
       setIsMapReady(true);
@@ -318,6 +421,8 @@ export default function TruckRouteMap({ analysis, activeRouteId }) {
 
     return () => {
       resizeObserver.disconnect();
+      originMarkerRef.current?.remove();
+      destMarkerRef.current?.remove();
       if (popupRef.current) {
         popupRef.current.remove();
       }
@@ -326,15 +431,100 @@ export default function TruckRouteMap({ analysis, activeRouteId }) {
     };
   }, []);
 
+  // Render Origin (blue Truck) & Destination (red Flag) pins immediately when picked or routed.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!isMapReady || !map) return;
+
+    originMarkerRef.current?.remove();
+    originMarkerRef.current = null;
+    destMarkerRef.current?.remove();
+    destMarkerRef.current = null;
+
+    const originPoint = selectedOrigin || analysis?.origin;
+    const destPoint = selectedDestination || analysis?.destination;
+
+    const endpointPopup = new maplibregl.Popup({
+      offset: 18,
+      closeButton: false,
+      closeOnClick: false,
+    });
+
+    if (originPoint) {
+      const el = createEndpointMarkerElement("origin");
+      const departText = analysis?.departure_time
+        ? `Depart: ${new Date(analysis.departure_time).toLocaleString([], {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          })}`
+        : "";
+      el.addEventListener("mouseenter", () => {
+        endpointPopup
+          .setLngLat([originPoint.lon, originPoint.lat])
+          .setDOMContent(createEndpointPopupNode("origin", originPoint, departText))
+          .addTo(map);
+      });
+      el.addEventListener("mouseleave", () => endpointPopup.remove());
+
+      originMarkerRef.current = new maplibregl.Marker({ element: el })
+        .setLngLat([originPoint.lon, originPoint.lat])
+        .addTo(map);
+    }
+
+    if (destPoint) {
+      const el = createEndpointMarkerElement("destination");
+      const lastCheckpoint = activeRoute?.checkpoints?.[activeRoute.checkpoints.length - 1];
+      const arrivalText = lastCheckpoint?.eta
+        ? `ETA: ${new Date(lastCheckpoint.eta).toLocaleString([], {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          })}`
+        : "";
+      el.addEventListener("mouseenter", () => {
+        endpointPopup
+          .setLngLat([destPoint.lon, destPoint.lat])
+          .setDOMContent(createEndpointPopupNode("destination", destPoint, arrivalText))
+          .addTo(map);
+      });
+      el.addEventListener("mouseleave", () => endpointPopup.remove());
+
+      destMarkerRef.current = new maplibregl.Marker({ element: el })
+        .setLngLat([destPoint.lon, destPoint.lat])
+        .addTo(map);
+    }
+
+    // Preview selected pins smoothly before route analysis runs.
+    if (!analysis) {
+      if (originPoint && destPoint) {
+        const bounds = new maplibregl.LngLatBounds()
+          .extend([originPoint.lon, originPoint.lat])
+          .extend([destPoint.lon, destPoint.lat]);
+        map.fitBounds(bounds, { padding: 90, maxZoom: 9, duration: 600 });
+      } else if (originPoint || destPoint) {
+        const target = originPoint || destPoint;
+        map.flyTo({
+          center: [target.lon, target.lat],
+          zoom: Math.max(map.getZoom(), 6),
+          duration: 600,
+        });
+      }
+    }
+
+    return () => {
+      endpointPopup.remove();
+    };
+  }, [isMapReady, selectedOrigin, selectedDestination, analysis, activeRoute]);
+
   // Update routes, active route checkpoints, and camera bounds when selection changes.
   useEffect(() => {
     const map = mapRef.current;
     if (!isMapReady || !map) return;
 
-    if (popupRef.current) {
-      popupRef.current.remove();
-      popupRef.current = null;
-    }
+    popupRef.current?.remove();
 
     const routesSource = map.getSource("routes-source");
     const checkpointsSource = map.getSource("checkpoints-source");
@@ -357,27 +547,48 @@ export default function TruckRouteMap({ analysis, activeRouteId }) {
     }
   }, [isMapReady, analysis, activeRoute]);
 
-  // Update only the WebGL heatmap GeoJSON source when scrubbing 0-48h slider.
+  // Filter visible checkpoint markers interactively from the top-right legend pills.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!isMapReady || !map || !map.getLayer("checkpoints-circle-layer")) return;
+    map.setFilter("checkpoints-circle-layer", [
+      "in",
+      ["get", "risk_level"],
+      ["literal", visibleRisks],
+    ]);
+  }, [isMapReady, visibleRisks]);
+
+  // Update corridor grid polygons when selected route or 0-48h slider changes.
   useEffect(() => {
     const map = mapRef.current;
     if (!isMapReady || !map) return;
 
     const heatmapSource = map.getSource("heatmap-source");
     heatmapSource?.setData(
-      buildHeatmapGeoJson(analysis?.heatmap_corridor, forecastHour)
+      buildHeatmapGeoJson(analysis?.heatmap_corridor, activeRoute?.id, forecastHour)
     );
-  }, [isMapReady, analysis, forecastHour]);
+  }, [isMapReady, analysis, activeRoute, forecastHour]);
 
-  // Toggle heatmap layer visibility cleanly without removing source data.
+  // Toggle grid heatmap layers visibility cleanly without removing source data.
   useEffect(() => {
     const map = mapRef.current;
-    if (!isMapReady || !map || !map.getLayer("corridor-heatmap-layer")) return;
-    map.setLayoutProperty(
-      "corridor-heatmap-layer",
-      "visibility",
-      showHeatmap ? "visible" : "none"
-    );
+    if (!isMapReady || !map) return;
+    const visibility = showHeatmap ? "visible" : "none";
+    if (map.getLayer("corridor-grid-fill")) {
+      map.setLayoutProperty("corridor-grid-fill", "visibility", visibility);
+    }
+    if (map.getLayer("corridor-grid-outline")) {
+      map.setLayoutProperty("corridor-grid-outline", "visibility", visibility);
+    }
   }, [isMapReady, showHeatmap]);
+
+  function handleToggleRiskFilter(riskLabel) {
+    setVisibleRisks((prev) =>
+      prev.includes(riskLabel)
+        ? prev.filter((item) => item !== riskLabel)
+        : [...prev, riskLabel]
+    );
+  }
 
   const sliderTimestampLabel = useMemo(() => {
     if (!analysis?.departure_time) return "";
@@ -392,78 +603,94 @@ export default function TruckRouteMap({ analysis, activeRouteId }) {
     });
   }, [analysis, forecastHour]);
 
+  const thumbPercent = (forecastHour / 48) * 100;
+
   return (
     <div className="relative h-full w-full">
       <div ref={mapContainerRef} className="h-full w-full" />
 
-      {/* Risk Level Legend */}
-      <div className="absolute top-3 right-3 z-10 rounded-xl border border-slate-200 bg-white/95 px-3 py-2 shadow-md backdrop-blur-sm">
-        <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">
-          Weather Risk
+      {/* Top-Right Interactive Glassmorphic Risk Legend */}
+      <div className="absolute top-2.5 right-2.5 left-13 z-10 rounded-2xl border border-black/8 bg-white/92 px-3 py-2 shadow-[0_8px_24px_rgba(15,23,42,0.08)] backdrop-blur-md sm:top-3 sm:right-3 sm:left-auto sm:px-3.5 sm:py-2.5">
+        <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+          Checkpoint Risk Filter
         </p>
-        <div className="flex flex-wrap gap-x-3 gap-y-1">
-          {RISK_LEGEND_ITEMS.map((item) => (
-            <div key={item.label} className="flex items-center gap-1.5 text-xs text-slate-700">
-              <span
-                className="h-2.5 w-2.5 rounded-full border border-white shadow-xs"
-                style={{ backgroundColor: item.color }}
-              />
-              <span>{item.label}</span>
-            </div>
-          ))}
+        <div className="flex flex-wrap gap-1 sm:gap-1.5">
+          {RISK_LEGEND_ITEMS.map((item) => {
+            const isEnabled = visibleRisks.includes(item.label);
+            return (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => handleToggleRiskFilter(item.label)}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition sm:gap-1.5 sm:px-2.5 sm:py-1 sm:text-[11px] ${
+                  isEnabled
+                    ? "border-slate-200 bg-white text-slate-800 shadow-2xs hover:bg-slate-50"
+                    : "border-slate-200/70 bg-slate-100/80 text-slate-400 line-through opacity-60"
+                }`}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full border border-white shadow-2xs"
+                  style={{ backgroundColor: item.color }}
+                />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* 0-48 Hour Corridor Weather Heatmap Slider */}
+      {/* Bottom Unified Glassmorphic 0-48 Hour Timeline Scrubber */}
       {analysis?.heatmap_corridor && (
-        <div className="absolute right-3 bottom-4 left-3 z-10 mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white/95 p-3.5 shadow-lg backdrop-blur-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsPlaying((prev) => !prev)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-700"
-                aria-label={isPlaying ? "Pause forecast" : "Play forecast"}
-              >
-                {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-              </button>
-              <div>
-                <p className="text-xs font-bold text-slate-900">
-                  Corridor Weather Heatmap (+{forecastHour}h)
-                </p>
-                <p className="text-[11px] text-slate-500">{sliderTimestampLabel}</p>
+        <div className="absolute right-3 bottom-4 left-3 z-10 mx-auto max-w-3xl rounded-2xl border border-black/8 bg-white/92 px-4 pt-3.5 pb-3 shadow-[0_8px_24px_rgba(15,23,42,0.08)] backdrop-blur-md">
+          <div className="flex items-center gap-3.5">
+            {/* Scrubber Track + Floating Tooltip + Ticks */}
+            <div className="min-w-0 flex-1">
+              <div className="relative pt-5">
+                {/* Floating Timestamp Tooltip above the Thumb */}
+                <div
+                  className="tabular-nums pointer-events-none absolute top-0 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-white shadow-sm"
+                  style={{
+                    left: `clamp(72px, ${thumbPercent}%, calc(100% - 72px))`,
+                  }}
+                >
+                  +{forecastHour}h • {sliderTimestampLabel}
+                </div>
+
+                <input
+                  type="range"
+                  min="0"
+                  max="48"
+                  step="1"
+                  value={forecastHour}
+                  onChange={(e) => setForecastHour(Number(e.target.value))}
+                  aria-label="Forecast hour offset"
+                  className="scrubber-range w-full"
+                />
+              </div>
+
+              {/* Tick Marks */}
+              <div className="tabular-nums mt-0.5 flex items-center justify-between text-[10px] font-medium text-slate-500">
+                {SCRUBBER_TICKS.map((tick) => (
+                  <span key={tick}>{tick === 0 ? "0h" : `+${tick}h`}</span>
+                ))}
               </div>
             </div>
+
+            {/* Vertical Divider + Heatmap On/Off Toggle */}
+            <div className="h-9 w-px shrink-0 bg-slate-200" />
 
             <button
               type="button"
               onClick={() => setShowHeatmap((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
                 showHeatmap
-                  ? "border-orange-200 bg-orange-50 text-orange-700"
-                  : "border-slate-200 bg-slate-100 text-slate-600"
+                  ? "border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-100/70"
+                  : "border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200/70"
               }`}
             >
               <Flame className="h-3.5 w-3.5" />
               {showHeatmap ? "Heatmap On" : "Heatmap Off"}
             </button>
-          </div>
-
-          <div className="mt-2.5 flex items-center gap-3">
-            <span className="text-[11px] font-semibold text-slate-500">0h</span>
-            <input
-              type="range"
-              min="0"
-              max="48"
-              step="1"
-              value={forecastHour}
-              onChange={(e) => {
-                setIsPlaying(false);
-                setForecastHour(Number(e.target.value));
-              }}
-              className="h-2 w-full cursor-pointer accent-blue-600"
-            />
-            <span className="text-[11px] font-semibold text-slate-500">48h</span>
           </div>
         </div>
       )}

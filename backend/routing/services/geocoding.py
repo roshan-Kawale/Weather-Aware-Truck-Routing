@@ -1,4 +1,4 @@
-"""Geocoding service using Nominatim (OpenStreetMap) for US address autocomplete."""
+"""Geocoding service using Nominatim (OpenStreetMap) for worldwide address autocomplete."""
 
 import requests
 from django.conf import settings
@@ -7,18 +7,17 @@ from django.core.cache import cache
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
 
 
-def search_us_addresses(query):
-    """Search US addresses via Nominatim and return simplified label/coordinate choices.
+def search_addresses(query):
+    """Search worldwide addresses via Nominatim and return label/coordinate choices.
 
-    Checks Django's in-memory cache first to avoid duplicate requests, restricts results
-    to the United States (countrycodes=us), and sends a custom User-Agent header as
-    required by Nominatim's usage policy.
+    Checks Django's in-memory cache first to avoid duplicate requests and sends a
+    custom User-Agent header as required by Nominatim's usage policy.
     """
     cleaned_query = query.strip()
     if len(cleaned_query) < 3:
         return []
 
-    cache_key = f"nominatim_us:{cleaned_query.lower()}"
+    cache_key = f"nominatim_global:{cleaned_query.lower()}"
     cached_results = cache.get(cache_key)
     if cached_results is not None:
         return cached_results
@@ -30,7 +29,6 @@ def search_us_addresses(query):
     params = {
         "q": cleaned_query,
         "format": "jsonv2",
-        "countrycodes": "us",
         "addressdetails": 1,
         "limit": 6,
     }

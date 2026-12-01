@@ -15,54 +15,85 @@ def _coord_key(lat, lon):
     return (round(lat, 2), round(lon, 2))
 
 
-def build_corridor_grid(routes, max_points=80):
-    """Create a grid of lat/lon points around the trip corridor for the 0-48h heatmap.
+def _sample_route_points(route, max_samples=50):
+    """Return evenly spaced (lat, lon) points along a route geometry for corridor checks."""
+    coords = route.get("geometry", {}).get("coordinates", [])
+    if not coords:
+        return [(cp["lat"], cp["lon"]) for cp in route.get("checkpoints", [])]
 
-    Builds a padded bounding box around all route checkpoints, lays down an evenly spaced
-    grid, and keeps points within a corridor buffer of any route so the heatmap covers
-    only relevant travel space without wasting Open-Meteo calls.
+    step = max(1, len(coords) // max_samples)
+    sampled = [(coords[i][1], coords[i][0]) for i in range(0, len(coords), step)]
+    last_lon, last_lat = coords[-1]
+    if sampled[-1] != (last_lat, last_lon):
+        sampled.append((last_lat, last_lon))
+    return sampled
+
+
+def build_corridor_grid(routes, max_points=130):
+    """Build contiguous square-like grid cells surrounding each route's corridor.
+
+    Sizes each cell in Mercator-adjusted degrees so grid tiles appear square on the map,
+    tags every cell with the route IDs passing within the corridor buffer, and adjusts
+    resolution if needed so the grid stays unbroken without leaving empty gaps.
     """
-    reference_points = []
-    for route in routes:
-        for cp in route["checkpoints"]:
-            reference_points.append((cp["lat"], cp["lon"]))
+    route_samples = {route["id"]: _sample_route_points(route) for route in routes}
+    all_points = [pt for pts in route_samples.values() for pt in pts]
+    if not all_points:
+        return {"cell_lat_deg": 0.5, "cell_lon_deg": 0.5, "cells": []}
 
-    if not reference_points:
-        return []
+    lats = [p[0] for p in all_points]
+    lons = [p[1] for p in all_points]
+    avg_lat = (min(lats) + max(lats)) / 2.0
+    cos_lat = max(0.25, math.cos(math.radians(avg_lat)))
 
-    lats = [p[0] for p in reference_points]
-    lons = [p[1] for p in reference_points]
+    raw_lat_span = max(max(lats) - min(lats), 0.3)
+    raw_lon_span = max(max(lons) - min(lons), 0.3)
+    target_span = max(raw_lon_span, raw_lat_span / cos_lat)
 
-    # ~35 miles of padding around the combined routes.
-    pad_deg = 0.5
-    min_lat, max_lat = max(-85.0, min(lats) - pad_deg), min(85.0, max(lats) + pad_deg)
-    min_lon, max_lon = max(-180.0, min(lons) - pad_deg), min(180.0, max(lons) + pad_deg)
+    for steps in (16, 13, 10):
+        cell_lon_deg = round(max(0.15, target_span / steps), 4)
+        cell_lat_deg = round(cell_lon_deg * cos_lat, 4)
 
-    lat_span = max(max_lat - min_lat, 0.2)
-    lon_span = max(max_lon - min_lon, 0.2)
+        min_lat = max(-85.0, min(lats) - cell_lat_deg)
+        max_lat = min(85.0, max(lats) + cell_lat_deg)
+        min_lon = max(-180.0, min(lons) - cell_lon_deg)
+        max_lon = min(180.0, max(lons) + cell_lon_deg)
 
-    # Start with a balanced grid resolution and keep points near the routes.
-    steps = 12
-    corridor_radius_miles = max(45.0, min(140.0, haversine_miles(min_lat, min_lon, max_lat, max_lon) * 0.15))
+        cell_miles = haversine_miles(avg_lat, 0.0, avg_lat, cell_lon_deg)
+        corridor_buffer_miles = max(cell_miles * 1.2, 30.0)
 
-    grid_points = []
-    for i in range(steps):
-        lat = min_lat + (lat_span * i / max(steps - 1, 1))
-        for j in range(steps):
-            lon = min_lon + (lon_span * j / max(steps - 1, 1))
-            # Keep grid point if it sits close enough to at least one route checkpoint.
-            if any(
-                haversine_miles(lat, lon, r_lat, r_lon) <= corridor_radius_miles
-                for r_lat, r_lon in reference_points
-            ):
-                grid_points.append((round(lat, 4), round(lon, 4)))
+        cells = []
+        lat = min_lat + cell_lat_deg / 2.0
+        while lat <= max_lat + 1e-6:
+            lon = min_lon + cell_lon_deg / 2.0
+            while lon <= max_lon + 1e-6:
+                matching_routes = [
+                    route_id
+                    for route_id, pts in route_samples.items()
+                    if any(
+                        haversine_miles(lat, lon, r_lat, r_lon) <= corridor_buffer_miles
+                        for r_lat, r_lon in pts
+                    )
+                ]
+                if matching_routes:
+                    cells.append(
+                        {
+                            "lat": round(lat, 4),
+                            "lon": round(lon, 4),
+                            "route_ids": matching_routes,
+                        }
+                    )
+                lon += cell_lon_deg
+            lat += cell_lat_deg
 
-    # If the grid exceeds max_points, evenly downsample to stay fast on Render.
-    if len(grid_points) > max_points:
-        step = len(grid_points) / max_points
-        grid_points = [grid_points[int(i * step)] for i in range(max_points)]
+        if len(cells) <= max_points or steps == 10:
+            return {
+                "cell_lat_deg": cell_lat_deg,
+                "cell_lon_deg": cell_lon_deg,
+                "cells": cells,
+            }
 
-    return grid_points
+    return {"cell_lat_deg": 0.5, "cell_lon_deg": 0.5, "cells": []}
 
 
 def fetch_hourly_weather(coordinates, departure_time, max_eta):
@@ -169,14 +200,16 @@ def calculate_continuous_intensity(wind_mph, rain_in, snow_in):
     return round(min(1.0, max(0.0, combined)), 3)
 
 
-def build_heatmap_corridor(grid_points, weather_by_coord, departure_time):
-    """Build 0-48h hourly weather risk intensity arrays for every corridor grid point.
+def build_heatmap_corridor(grid_info, weather_by_coord, departure_time):
+    """Build 0-48h hourly weather risk intensity arrays for every corridor grid cell.
 
-    Starts strictly at the user's selected departure_time (hour 0) through hour 48 so
-    the frontend forecast slider can scrub smoothly with zero extra API calls.
+    Includes cell dimensions and matching route_ids so the frontend can draw grid tiles
+    strictly around the currently selected route and scrub 0-48h with zero API calls.
     """
     points_payload = []
-    for lat, lon in grid_points:
+    for cell in grid_info.get("cells", []):
+        lat = cell["lat"]
+        lon = cell["lon"]
         hourly_intensities = []
         for hour_offset in range(49):
             target_dt = departure_time + timedelta(hours=hour_offset)
@@ -190,6 +223,7 @@ def build_heatmap_corridor(grid_points, weather_by_coord, departure_time):
             {
                 "lat": lat,
                 "lon": lon,
+                "route_ids": cell["route_ids"],
                 "intensities": hourly_intensities,
             }
         )
@@ -197,5 +231,7 @@ def build_heatmap_corridor(grid_points, weather_by_coord, departure_time):
     return {
         "hours": 48,
         "departure_time": departure_time.isoformat(),
+        "cell_lat_deg": grid_info.get("cell_lat_deg", 0.5),
+        "cell_lon_deg": grid_info.get("cell_lon_deg", 0.5),
         "points": points_payload,
     }
