@@ -4,7 +4,7 @@ A full-stack web application that helps truck drivers choose the safest route ba
 
 ## Key Features
 
-- **Worldwide Address Autocomplete:** Mandatory origin and destination selection powered by OpenStreetMap Nominatim.
+- **Worldwide Address Autocomplete:** Mandatory origin and destination selection powered by the TomTom Search API.
 - **Up to 3 Truck Routes:** Generates alternative truck-friendly routes considering vehicle load weight.
 - **ETA-Based Weather Checkpoints:** Samples checkpoints every `10`, `25`, or `50` miles and checks forecasted wind, rain, and snow at the truck's estimated arrival time.
 - **Risk & Load-Weight Scoring:** Classifies checkpoints (`Low`, `Moderate`, `High`, `Severe`, `No Travel`), highlights a red warning banner if all routes hit `No Travel` conditions, and recommends the safest route.
@@ -19,7 +19,7 @@ A full-stack web application that helps truck drivers choose the safest route ba
 | **Backend** | Python, Django, Django REST Framework | Validation, route sampling, weather batching, risk & ranking logic |
 | **Routing API** | **TomTom Routing API** | Up to 3 alternative truck routes (`travelMode=truck`) |
 | **Weather API** | **Open-Meteo API** | Hourly wind speed, rain, and snowfall forecasts |
-| **Geocoding API** | **Nominatim (OpenStreetMap)** | Worldwide address search and autocomplete |
+| **Geocoding API** | **TomTom Search API** | Worldwide address search and typeahead autocomplete |
 
 ## How to Start the Project Locally
 

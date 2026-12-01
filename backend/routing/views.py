@@ -43,7 +43,7 @@ def health_check(request):
 
 @api_view(["GET"])
 def geocode_addresses(request):
-    """Proxy worldwide address autocomplete queries to Nominatim."""
+    """Proxy worldwide address autocomplete queries to TomTom Search API."""
     query = request.query_params.get("q", "").strip()
     if len(query) < 3:
         return Response({"results": []})
@@ -51,6 +51,10 @@ def geocode_addresses(request):
     try:
         results = search_addresses(query)
         return Response({"results": results})
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except RuntimeError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
     except requests.RequestException:
         return Response(
             {"error": "Address lookup service is temporarily unavailable. Please try again."},
