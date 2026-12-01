@@ -7,12 +7,12 @@ from django.core.cache import cache
 from .checkpoints import haversine_miles
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
-BATCH_CHUNK_SIZE = 50
+BATCH_CHUNK_SIZE = 100
 
 
 def _coord_key(lat, lon):
-    """Round coordinates to 2 decimal places (~0.7 miles) for deduplication and caching."""
-    return (round(lat, 2), round(lon, 2))
+    """Round coordinates to 1 decimal place (~6 miles) for deduplication and caching."""
+    return (round(lat, 1), round(lon, 1))
 
 
 def _sample_route_points(route, max_samples=50):
