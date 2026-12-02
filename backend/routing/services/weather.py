@@ -96,6 +96,49 @@ def build_corridor_grid(routes, max_points=130):
     return {"cell_lat_deg": 0.5, "cell_lon_deg": 0.5, "cells": []}
 
 
+def compute_forecast_days(departure_time, max_eta):
+    """Calculate how many Open-Meteo forecast days are needed from today through trip end."""
+    now_utc = datetime.now(timezone.utc)
+    horizon_end = max(max_eta, departure_time + timedelta(hours=48))
+    days_ahead = math.ceil((horizon_end - now_utc).total_seconds() / 86400.0) + 1
+    return max(3, min(16, days_ahead))
+
+
+def get_unique_weather_coords(coordinates):
+    """Deduplicate raw coordinates at 0.1 degree (~6 mi) and return key/lat/lon items."""
+    unique = sorted({_coord_key(lat, lon) for lat, lon in coordinates})
+    return [{"key": f"{lat},{lon}", "lat": lat, "lon": lon} for lat, lon in unique]
+
+
+def parse_client_weather_payload(weather_times, weather_by_key):
+    """Convert browser-fetched Open-Meteo arrays into the server's coord-keyed lookup map."""
+    weather_by_coord = {}
+    if not isinstance(weather_times, list) or not isinstance(weather_by_key, dict):
+        return weather_by_coord
+
+    for raw_key, values in weather_by_key.items():
+        try:
+            lat_str, lon_str = str(raw_key).split(",", 1)
+            coord_key = _coord_key(float(lat_str), float(lon_str))
+        except (TypeError, ValueError):
+            continue
+
+        winds = values.get("wind", [])
+        rains = values.get("rain", [])
+        snows = values.get("snow", [])
+
+        parsed_series = {}
+        for idx, time_str in enumerate(weather_times):
+            parsed_series[str(time_str)] = {
+                "wind_mph": round(float(winds[idx] or 0.0), 2) if idx < len(winds) else 0.0,
+                "rain_in": round(float(rains[idx] or 0.0), 3) if idx < len(rains) else 0.0,
+                "snow_in": round(float(snows[idx] or 0.0), 3) if idx < len(snows) else 0.0,
+            }
+        weather_by_coord[coord_key] = parsed_series
+
+    return weather_by_coord
+
+
 def fetch_hourly_weather(coordinates, departure_time, max_eta):
     """Batch-fetch hourly wind, rain, and snowfall forecasts from Open-Meteo.
 
@@ -103,10 +146,7 @@ def fetch_hourly_weather(coordinates, departure_time, max_eta):
     forecast_days are needed (covering both the 48h heatmap and any checkpoints past 48h),
     and sends chunked batch requests to Open-Meteo in mph and inches/hr.
     """
-    now_utc = datetime.now(timezone.utc)
-    horizon_end = max(max_eta, departure_time + timedelta(hours=48))
-    days_ahead = math.ceil((horizon_end - now_utc).total_seconds() / 86400.0) + 1
-    forecast_days = max(3, min(16, days_ahead))
+    forecast_days = compute_forecast_days(departure_time, max_eta)
 
     unique_coords = list({_coord_key(lat, lon) for lat, lon in coordinates})
     weather_by_coord = {}
